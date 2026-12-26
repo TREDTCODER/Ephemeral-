@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fuse: 60-second image links</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#14111f;--panel:#1e1a2e;--line:#3b3457;--text:#f2effa;--muted:#a59ec0;--fire:#ffb020;--hot:#ff4d6d}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:48px 20px 20px;background:var(--bg);color:var(--text);font:16px/1.5 "Bricolage Grotesque",system-ui,sans-serif}
+main{width:100%;max-width:560px;flex:1;animation:rise .6s ease both}
+h1{font-size:clamp(2.4rem,9vw,4rem);line-height:1;font-weight:800}
+p{color:var(--muted);margin:12px 0 28px}
+#drop{display:block;padding:56px 20px;text-align:center;border:2px dashed var(--line);border-radius:20px;background:var(--panel);cursor:pointer;transition:.2s}
+#drop:hover,#drop.over,#drop:focus-within{border-color:var(--fire);transform:translateY(-3px)}
+#file{position:absolute;opacity:0;width:1px}
+#result{animation:rise .4s ease both}
+img{display:block;width:100%;max-height:360px;object-fit:contain;background:var(--panel);border-radius:14px}
+.row{display:flex;gap:8px;margin:16px 0}
+input[type=text]{flex:1;min-width:0;padding:12px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px}
+button{padding:12px 20px;border:0;border-radius:10px;background:var(--fire);color:var(--bg);font:800 1rem inherit;font-family:inherit;cursor:pointer;transition:transform .15s,filter .15s}
+button:hover{transform:translateY(-2px);filter:brightness(1.1)}
+button:disabled{opacity:.4;cursor:default;transform:none}
+.track{height:10px;background:var(--line);border-radius:9px}
+#bar{height:100%;width:100%;position:relative;border-radius:9px;background:linear-gradient(90deg,var(--hot),var(--fire))}
+#bar::after{content:"";position:absolute;right:-7px;top:-3px;width:16px;height:16px;border-radius:50%;background:#fff3c4;box-shadow:0 0 16px 6px var(--fire);animation:spark .25s infinite alternate}
+.gone #bar::after{display:none}
+#status{margin:14px 0;color:var(--text)}
+.gone #status{color:var(--hot);font-weight:800}
+footer{margin-top:40px;font-size:.8rem;color:var(--muted);text-align:center}
+@keyframes rise{from{opacity:0;transform:translateY(16px)}}
+@keyframes spark{to{transform:scale(.7)}}
+@media(prefers-reduced-motion:reduce){*,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Gone in 60 seconds</h1>
+  <p>Upload an image, copy its direct link, and use it before the fuse burns out.</p>
+  <label id="drop">
+    <strong>Drop an image here or click to choose</strong><br>
+    PNG, JPG, WEBP or GIF, up to 6 MB
+    <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
+  </label>
+  <p id="msg" role="alert"></p>
+  <section id="result" hidden>
+    <img id="preview" alt="Preview of your upload">
+    <div class="row">
+      <input id="link" type="text" readonly aria-label="Direct image link">
+      <button id="copy">Copy</button>
+    </div>
+    <div class="track"><div id="bar"></div></div>
+    <p id="status" aria-live="polite"></p>
+  </section>
+</main>
+<footer>© 2027 - 2028 TREDT Publications Studios. All rights reserved.</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const CHUNK = 3 * 1024 * 1024;
+let timer, busy = false;
+
+async function post(url, body) {
+  const res = await fetch(url, { method: "POST", body, headers: { "Content-Type": "application/octet-stream" } });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || "Upload failed (" + res.status + ")");
+  return json;
+}
+
+async function upload(file) {
+  if (!file || busy) return;
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) return ($("msg").textContent = "Choose a PNG, JPG, WEBP or GIF.");
+  if (file.size > 6 * 1024 * 1024) return ($("msg").textContent = "That file is over 6 MB. Choose a smaller one.");
+  busy = true;
+  $("msg").textContent = "Uploading…";
+  try {
+    let data;
+    if (file.size <= CHUNK) data = await post("/upload", file);
+    else {
+      const base = "/upload?parts=2&id=" + crypto.randomUUID() + "&part=";
+      await post(base + 0, file.slice(0, CHUNK));
+      data = await post(base + 1, file.slice(CHUNK));
+    }
+    show(file, data);
+    $("msg").textContent = "";
+  } catch (e) {
+    $("msg").textContent = e.message;
+  }
+  busy = false;
+}
+
+function show(file, { url, expiresIn }) {
+  clearInterval(timer);
+  URL.revokeObjectURL($("preview").src);
+  $("preview").src = URL.createObjectURL(file);
+  $("preview").hidden = false;
+  $("link").value = url;
+  $("copy").disabled = false;
+  $("copy").textContent = "Copy";
+  $("result").classList.remove("gone");
+  $("result").hidden = false;
+  const end = Date.now() + expiresIn * 1000;
+  const tick = () => {
+    const left = Math.max(0, end - Date.now());
+    $("bar").style.width = left / (expiresIn * 10) + "%";
+    $("status").textContent = Math.ceil(left / 1000) + " seconds left";
+    if (left) return;
+    clearInterval(timer);
+    $("result").classList.add("gone");
+    $("status").textContent = "File permanently deleted";
+    $("preview").hidden = true;
+    $("link").value = "";
+    $("copy").disabled = true;
+    fetch(url, { cache: "no-store" }).catch(() => {}); // triggers the purge
+  };
+  timer = setInterval(tick, 100);
+  tick();
+}
+
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("link").value); $("copy").textContent = "Copied"; }
+  catch { $("link").select(); $("copy").textContent = "Press Ctrl+C"; }
+};
+$("file").onchange = (e) => { upload(e.target.files[0]); e.target.value = ""; };
+for (const type of ["dragenter", "dragover", "dragleave", "drop"])
+  addEventListener(type, (e) => {
+    e.preventDefault();
+    $("drop").classList.toggle("over", type === "dragenter" || type === "dragover");
+    if (type === "drop") upload(e.dataTransfer.files[0]);
+  });
+</script>
+</body>
+</html>
